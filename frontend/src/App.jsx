@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import {
   Zap,
   Image as ImageIcon,
@@ -11,7 +11,11 @@ import {
   X,
   Sparkles,
   Save,
-  Github
+  Github,
+  Package,
+  ChevronDown,
+  Check,
+  Sliders
 } from 'lucide-react'
 import './App.css'
 
@@ -29,15 +33,160 @@ function App() {
     seed: -1
   })
 
+  // Model management state
+  const [availableModels, setAvailableModels] = useState([])
+  const [loadingModels, setLoadingModels] = useState(false)
+  const [currentModelId, setCurrentModelId] = useState('Tongyi-MAI/Z-Image-Turbo')
+  const [currentGgufFilename, setCurrentGgufFilename] = useState(null)
+  const [downloadProgress, setDownloadProgress] = useState({})
+  const [showModelDropdown, setShowModelDropdown] = useState(false)
+  const modelDropdownRef = useRef(null)
+
   // Fetch initial settings
   useEffect(() => {
     fetch('http://localhost:8000/settings')
       .then(res => res.json())
       .then(data => {
         if (data.cache_dir) setModelPath(data.cache_dir)
+        if (data.model_id) setCurrentModelId(data.model_id)
+        if (data.gguf_filename) setCurrentGgufFilename(data.gguf_filename)
       })
       .catch(err => console.error("Failed to fetch settings", err))
   }, [])
+
+  // Fetch available GGUF models
+  const fetchAvailableModels = useCallback(async () => {
+    setLoadingModels(true)
+    try {
+      const res = await fetch('http://localhost:8000/models/available')
+      if (res.ok) {
+        const data = await res.json()
+        setAvailableModels(data.models || [])
+      }
+    } catch (err) {
+      console.error("Failed to fetch available models", err)
+    } finally {
+      setLoadingModels(false)
+    }
+  }, [])
+
+  // Fetch models on component mount
+  useEffect(() => {
+    fetchAvailableModels()
+  }, [fetchAvailableModels])
+
+  // Close dropdown when clicking outside
+  useEffect(() => {
+    const handleClickOutside = (event) => {
+      if (modelDropdownRef.current && !modelDropdownRef.current.contains(event.target)) {
+        setShowModelDropdown(false)
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    return () => document.removeEventListener('mousedown', handleClickOutside)
+  }, [])
+
+  // Download a model
+  const downloadModel = async (filename) => {
+    try {
+      setDownloadProgress(prev => ({
+        ...prev,
+        [filename]: { status: 'starting', progress: 0, message: 'Starting download...' }
+      }))
+
+      const res = await fetch('http://localhost:8000/models/download', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename })
+      })
+      if (res.ok) {
+        pollDownloadProgress(filename)
+      } else {
+        const data = await res.json()
+        throw new Error(data.detail || 'Download failed')
+      }
+    } catch (err) {
+      setDownloadProgress(prev => ({
+        ...prev,
+        [filename]: { status: 'error', progress: 0, message: err.message }
+      }))
+    }
+  }
+
+  // Poll download progress
+  const pollDownloadProgress = (filename) => {
+    const interval = setInterval(async () => {
+      try {
+        const res = await fetch(`http://localhost:8000/models/download-progress/${encodeURIComponent(filename)}`)
+        if (res.ok) {
+          const data = await res.json()
+          setDownloadProgress(prev => ({
+            ...prev,
+            [filename]: data
+          }))
+
+          if (data.status === 'completed' || data.status === 'error') {
+            clearInterval(interval)
+          }
+        }
+      } catch (err) {
+        clearInterval(interval)
+      }
+    }, 1000)
+  }
+
+  // Select a model (set it as active)
+  const selectModel = async (model) => {
+    try {
+      const res = await fetch('http://localhost:8000/settings/model-path', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cache_dir: modelPath,
+          model_id: 'AaryanK/Z-Image-Turbo-GGUF',
+          gguf_filename: model.filename
+        })
+      })
+      if (res.ok) {
+        setCurrentModelId('AaryanK/Z-Image-Turbo-GGUF')
+        setCurrentGgufFilename(model.filename)
+        setShowModelDropdown(false)
+      }
+    } catch (err) {
+      alert('Error selecting model: ' + err.message)
+    }
+  }
+
+  // Use original model (non-GGUF)
+  const useOriginalModel = async () => {
+    try {
+      const res = await fetch('http://localhost:8000/settings/model-path', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cache_dir: modelPath,
+          model_id: 'Tongyi-MAI/Z-Image-Turbo',
+          gguf_filename: ''
+        })
+      })
+      if (res.ok) {
+        setCurrentModelId('Tongyi-MAI/Z-Image-Turbo')
+        setCurrentGgufFilename(null)
+        setShowModelDropdown(false)
+      }
+    } catch (err) {
+      alert('Error selecting model: ' + err.message)
+    }
+  }
+
+  // Get display name for current model
+  const getCurrentModelDisplayName = () => {
+    if (currentGgufFilename) {
+      const model = availableModels.find(m => m.filename === currentGgufFilename)
+      return model ? model.quantization : currentGgufFilename
+    }
+    return 'Original (FP16)'
+  }
 
   const generate = async () => {
     if (!prompt) return
@@ -121,7 +270,7 @@ function App() {
               backgroundColor: 'var(--bg-tertiary)'
             }}>
               <h2 style={{ fontSize: '18px', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Settings size={20} /> Application Settings
+                <Settings size={20} /> Settings
               </h2>
               <button onClick={() => setShowSettings(false)} style={{
                 padding: '8px',
@@ -156,7 +305,7 @@ function App() {
                   </div>
                 </div>
                 <p style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                  Leave empty to use default Hugging Face cache. Changing this will trigger a model reload.
+                  Leave empty to use default Hugging Face cache.
                 </p>
               </div>
             </div>
@@ -193,7 +342,7 @@ function App() {
                   gap: '8px'
                 }}
               >
-                <Save size={16} /> Save Changes
+                <Save size={16} /> Save
               </button>
             </div>
           </div>
@@ -296,11 +445,243 @@ function App() {
           padding: '24px',
           display: 'flex',
           flexDirection: 'column',
-          gap: '32px'
+          gap: '24px'
         }}>
+          {/* Model Selector */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Package size={14} style={{ color: 'var(--text-secondary)' }} />
+              <h2 style={{ fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '1px', color: 'var(--text-secondary)' }}>
+                Model
+              </h2>
+            </div>
+
+            <div ref={modelDropdownRef} style={{ position: 'relative' }}>
+              {/* Main Trigger Card */}
+              <button
+                onClick={() => setShowModelDropdown(!showModelDropdown)}
+                className="hover-glow glass-panel"
+                style={{
+                  width: '100%',
+                  padding: '12px',
+                  borderRadius: '12px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                  position: 'relative',
+                  overflow: 'hidden'
+                }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', position: 'relative', zIndex: 1 }}>
+                  <div style={{ fontSize: '13px', fontWeight: 600, color: 'white' }}>
+                    {getCurrentModelDisplayName()}
+                  </div>
+                  <div style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    {currentGgufFilename ? (
+                      <>
+                        <span style={{ color: 'var(--text-secondary)' }}>● Efficient</span>
+                        <span>Quantized</span>
+                      </>
+                    ) : (
+                      <>
+                        <span style={{ color: 'white' }}>● Precision</span>
+                        <span>FP16</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <ChevronDown
+                  size={16}
+                  style={{
+                    color: 'var(--text-secondary)',
+                    transition: 'transform 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
+                    transform: showModelDropdown ? 'rotate(180deg)' : 'rotate(0deg)'
+                  }}
+                />
+              </button>
+
+              {/* Dropdown Menu */}
+              {showModelDropdown && (
+                <div className="glass-panel animate-fade-in custom-scrollbar" style={{
+                  position: 'absolute',
+                  top: 'calc(100% + 12px)',
+                  left: 0,
+                  right: 0,
+                  borderRadius: '16px',
+                  zIndex: 100,
+                  maxHeight: '400px',
+                  overflowY: 'auto',
+                  boxShadow: '0 20px 40px -5px rgba(0,0,0,0.4)',
+                  padding: '8px'
+                }}>
+                  {/* Section: Original */}
+                  <div style={{ padding: '8px' }}>
+                    <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--text-muted)', marginBottom: '8px', paddingLeft: '8px', textTransform: 'uppercase' }}>
+                      Precision Engines
+                    </div>
+                    <button
+                      onClick={useOriginalModel}
+                      style={{
+                        width: '100%',
+                        padding: '12px',
+                        borderRadius: '12px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '12px',
+                        background: currentModelId === 'Tongyi-MAI/Z-Image-Turbo' ? 'rgba(255,255,255,0.08)' : 'transparent',
+                        border: currentModelId === 'Tongyi-MAI/Z-Image-Turbo' ? '1px solid rgba(255,255,255,0.2)' : '1px solid transparent',
+                        transition: 'all 0.2s',
+                        cursor: 'pointer'
+                      }}
+                      className="premium-hover"
+                    >
+                      <div style={{ textAlign: 'left', flex: 1 }}>
+                        <div style={{ fontSize: '13px', fontWeight: 600, color: 'white' }}>Original (BF16)</div>
+                        <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Max Quality • 12GB VRAM</div>
+                      </div>
+                      {currentModelId === 'Tongyi-MAI/Z-Image-Turbo' && <Check size={16} color="white" />}
+                    </button>
+                  </div>
+
+                  {/* Section: GGUF */}
+                  <div style={{ padding: '8px', borderTop: '1px solid rgba(255,255,255,0.05)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px', paddingLeft: '8px' }}>
+                      <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                        Optimized Engines (GGUF)
+                      </div>
+                      <button onClick={(e) => { e.stopPropagation(); fetchAvailableModels() }} style={{ opacity: 0.5, cursor: 'pointer' }}>
+                        <RefreshCw size={12} className={loadingModels ? 'animate-spin' : ''} style={{ color: 'var(--text-muted)' }} />
+                      </button>
+                    </div>
+
+                    {availableModels.length === 0 ? (
+                      <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '12px' }}>
+                        {loadingModels ? 'Loading models...' : 'No GGUF models found'}
+                      </div>
+                    ) : (
+                      availableModels.map(model => {
+                        const progress = downloadProgress[model.filename]
+                        const isActive = currentGgufFilename === model.filename
+                        const isDownloading = progress && (progress.status === 'starting' || progress.status === 'downloading')
+                        const isCompleted = progress && progress.status === 'completed'
+                        const isRecommended = model.filename.includes('Q4_K_M')
+
+                        return (
+                          <div
+                            key={model.filename}
+                            onClick={() => {
+                              if (isCompleted && !isActive) selectModel(model)
+                            }}
+                            style={{
+                              width: '100%',
+                              padding: '12px',
+                              borderRadius: '12px',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '12px',
+                              marginBottom: '4px',
+                              background: isActive ? 'rgba(255, 255, 255, 0.08)' : 'transparent',
+                              border: isActive ? '1px solid rgba(255, 255, 255, 0.2)' : '1px solid transparent',
+                              position: 'relative',
+                              overflow: 'hidden',
+                              cursor: (isCompleted || (!isCompleted && !isDownloading)) ? 'pointer' : 'default'
+                            }}
+                            className="premium-hover"
+                          >
+                            {/* Progress Bar Background */}
+                            {isDownloading && (
+                              <div style={{
+                                position: 'absolute',
+                                bottom: 0,
+                                left: 0,
+                                height: '100%',
+                                width: `${progress.progress}%`,
+                                background: 'rgba(255, 255, 255, 0.1)',
+                                zIndex: 0,
+                                transition: 'width 0.3s'
+                              }} />
+                            )}
+
+                            {/* Content */}
+                            <div style={{ textAlign: 'left', flex: 1, zIndex: 1, minWidth: 0 }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                <span style={{ fontSize: '13px', fontWeight: 600, color: 'white' }}>
+                                  {model.quantization}
+                                </span>
+                                {isRecommended && (
+                                  <span style={{
+                                    fontSize: '9px', fontWeight: 700, padding: '2px 6px',
+                                    borderRadius: '4px', background: 'white', color: 'black'
+                                  }}>
+                                    BEST
+                                  </span>
+                                )}
+                              </div>
+                              <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                                {isDownloading ? (
+                                  <span style={{ color: 'white' }}>{Math.round(progress.progress)}% • {progress.message}</span>
+                                ) : (
+                                  <span>{model.size_gb} GB • {model.description || 'Optimized'}</span>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Action */}
+                            <div style={{ zIndex: 1 }}>
+                              {isActive && <Check size={16} color="white" />}
+                              {!isActive && !isCompleted && !isDownloading && (
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    downloadModel(model.filename)
+                                  }}
+                                  style={{
+                                    padding: '6px 10px',
+                                    borderRadius: '6px',
+                                    background: 'rgba(255,255,255,0.1)',
+                                    color: 'white',
+                                    fontSize: '10px',
+                                    fontWeight: 600,
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
+                                    border: 'none',
+                                    cursor: 'pointer'
+                                  }}
+                                  className="hover-glow"
+                                >
+                                  <Download size={10} /> GET
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )
+                      })
+                    )}
+                  </div>
+
+                  {/* Footer */}
+                  <div style={{
+                    padding: '12px 16px',
+                    borderTop: '1px solid rgba(255,255,255,0.06)',
+                    background: 'rgba(0,0,0,0.2)'
+                  }}>
+                    <div style={{ fontSize: '10px', color: 'var(--text-muted)', textAlign: 'center' }}>
+                      Lower quantization = smaller size, faster loading, lower VRAM
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Parameters Section */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-              <Sparkles size={14} />
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--text-secondary)' }}>
+              <Sliders size={14} />
               <h2 style={{ fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '1px' }}>
                 Parameters
               </h2>
@@ -504,11 +885,12 @@ function App() {
         </div>
 
         {/* Sidebar Footer */}
-        <div style={{
+        < div style={{
           padding: '16px 24px',
           borderTop: '1px solid var(--border)',
           backgroundColor: 'var(--bg-tertiary)'
-        }}>
+        }
+        }>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: 'var(--text-secondary)' }}>
             <div style={{
               width: '8px',
@@ -519,11 +901,11 @@ function App() {
             }}></div>
             <span>{loading ? 'Generating...' : 'System Ready'}</span>
           </div>
-        </div>
-      </div>
+        </div >
+      </div >
 
       {/* Main Content */}
-      <div style={{
+      < div style={{
         flex: 1,
         display: 'flex',
         flexDirection: 'column',
@@ -532,7 +914,7 @@ function App() {
       }}>
 
         {/* Top Bar */}
-        <div style={{
+        < div style={{
           height: '64px',
           borderBottom: '1px solid var(--border)',
           display: 'flex',
@@ -544,10 +926,10 @@ function App() {
           <div style={{ fontSize: '14px', fontWeight: 500, color: 'var(--text-secondary)' }}>
             Workspace / <span style={{ color: 'white' }}>New Generation</span>
           </div>
-        </div>
+        </div >
 
         {/* Image Display Area */}
-        <div style={{
+        < div style={{
           flex: 1,
           display: 'flex',
           alignItems: 'center',
@@ -557,116 +939,117 @@ function App() {
           position: 'relative',
           backgroundColor: 'var(--bg-primary)'
         }}>
-          {image ? (
-            <div style={{
-              position: 'relative',
-              maxWidth: '100%',
-              maxHeight: '100%',
-              borderRadius: 'var(--radius-md)',
-              overflow: 'hidden',
-              boxShadow: 'var(--shadow-lg)',
-              border: '1px solid var(--border)'
-            }} className="animate-fade-in image-container">
-              <img
-                src={image}
-                alt="Generated"
-                style={{
-                  maxHeight: 'calc(100vh - 300px)',
-                  objectFit: 'contain',
-                  backgroundColor: 'rgba(0, 0, 0, 0.5)',
-                  display: 'block'
-                }}
-              />
-
-              <div className="image-overlay" style={{
-                position: 'absolute',
-                inset: 0,
-                backgroundColor: 'rgba(0, 0, 0, 0.4)',
-                opacity: 0,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '16px',
-                backdropFilter: 'blur(2px)',
-                transition: 'opacity 0.2s'
-              }}>
-                <button
-                  style={{
-                    padding: '12px',
-                    backgroundColor: 'white',
-                    color: 'black',
-                    borderRadius: '50%',
-                    boxShadow: 'var(--shadow-lg)',
-                    transition: 'transform 0.2s'
-                  }}
-                  title="Download"
-                  onClick={() => {
-                    const link = document.createElement('a')
-                    link.href = image
-                    link.download = `z-image-${Date.now()}.png`
-                    link.click()
-                  }}
-                  onMouseEnter={e => e.currentTarget.style.transform = 'scale(1.1)'}
-                  onMouseLeave={e => e.currentTarget.style.transform = 'scale(1)'}
-                >
-                  <Download size={24} />
-                </button>
-                <button
-                  style={{
-                    padding: '12px',
-                    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-                    color: 'white',
-                    border: '1px solid rgba(255, 255, 255, 0.2)',
-                    borderRadius: '50%',
-                    backdropFilter: 'blur(8px)',
-                    transition: 'all 0.2s'
-                  }}
-                  title="View Fullscreen"
-                  onClick={() => window.open(image, '_blank')}
-                  onMouseEnter={e => {
-                    e.currentTarget.style.backgroundColor = 'rgba(0, 0, 0, 0.7)'
-                    e.currentTarget.style.transform = 'scale(1.1)'
-                  }}
-                  onMouseLeave={e => {
-                    e.currentTarget.style.backgroundColor = 'rgba(0, 0, 0, 0.5)'
-                    e.currentTarget.style.transform = 'scale(1)'
-                  }}
-                >
-                  <Maximize2 size={24} />
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div style={{
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: '24px',
-              color: 'var(--text-secondary)',
-              opacity: 0.5,
-              userSelect: 'none'
-            }}>
+          {
+            image ? (
               <div style={{
-                width: '192px',
-                height: '192px',
-                borderRadius: 'var(--radius-lg)',
-                backgroundColor: 'var(--bg-secondary)',
-                border: '2px dashed var(--border)',
+                position: 'relative',
+                maxWidth: '100%',
+                maxHeight: '100%',
+                borderRadius: 'var(--radius-md)',
+                overflow: 'hidden',
+                boxShadow: 'var(--shadow-lg)',
+                border: '1px solid var(--border)'
+              }} className="animate-fade-in image-container" >
+                <img
+                  src={image}
+                  alt="Generated"
+                  style={{
+                    maxHeight: 'calc(100vh - 300px)',
+                    objectFit: 'contain',
+                    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+                    display: 'block'
+                  }}
+                />
+
+                <div className="image-overlay" style={{
+                  position: 'absolute',
+                  inset: 0,
+                  backgroundColor: 'rgba(0, 0, 0, 0.4)',
+                  opacity: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '16px',
+                  backdropFilter: 'blur(2px)',
+                  transition: 'opacity 0.2s'
+                }}>
+                  <button
+                    style={{
+                      padding: '12px',
+                      backgroundColor: 'white',
+                      color: 'black',
+                      borderRadius: '50%',
+                      boxShadow: 'var(--shadow-lg)',
+                      transition: 'transform 0.2s'
+                    }}
+                    title="Download"
+                    onClick={() => {
+                      const link = document.createElement('a')
+                      link.href = image
+                      link.download = `z-image-${Date.now()}.png`
+                      link.click()
+                    }}
+                    onMouseEnter={e => e.currentTarget.style.transform = 'scale(1.1)'}
+                    onMouseLeave={e => e.currentTarget.style.transform = 'scale(1)'}
+                  >
+                    <Download size={24} />
+                  </button>
+                  <button
+                    style={{
+                      padding: '12px',
+                      backgroundColor: 'rgba(0, 0, 0, 0.5)',
+                      color: 'white',
+                      border: '1px solid rgba(255, 255, 255, 0.2)',
+                      borderRadius: '50%',
+                      backdropFilter: 'blur(8px)',
+                      transition: 'all 0.2s'
+                    }}
+                    title="View Fullscreen"
+                    onClick={() => window.open(image, '_blank')}
+                    onMouseEnter={e => {
+                      e.currentTarget.style.backgroundColor = 'rgba(0, 0, 0, 0.7)'
+                      e.currentTarget.style.transform = 'scale(1.1)'
+                    }}
+                    onMouseLeave={e => {
+                      e.currentTarget.style.backgroundColor = 'rgba(0, 0, 0, 0.5)'
+                      e.currentTarget.style.transform = 'scale(1)'
+                    }}
+                  >
+                    <Maximize2 size={24} />
+                  </button>
+                </div>
+              </div >
+            ) : (
+              <div style={{
                 display: 'flex',
+                flexDirection: 'column',
                 alignItems: 'center',
-                justifyContent: 'center'
+                gap: '24px',
+                color: 'var(--text-secondary)',
+                opacity: 0.5,
+                userSelect: 'none'
               }}>
-                <ImageIcon size={64} strokeWidth={1} />
+                <div style={{
+                  width: '192px',
+                  height: '192px',
+                  borderRadius: 'var(--radius-lg)',
+                  backgroundColor: 'var(--bg-secondary)',
+                  border: '2px dashed var(--border)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center'
+                }}>
+                  <ImageIcon size={64} strokeWidth={1} />
+                </div>
+                <p style={{ fontSize: '18px', fontWeight: 300, letterSpacing: '0.5px' }}>
+                  Enter a prompt to begin creation
+                </p>
               </div>
-              <p style={{ fontSize: '18px', fontWeight: 300, letterSpacing: '0.5px' }}>
-                Enter a prompt to begin creation
-              </p>
-            </div>
-          )}
-        </div>
+            )}
+        </div >
 
         {/* Bottom Control Bar */}
-        <div style={{
+        < div style={{
           borderTop: '1px solid var(--border)',
           backgroundColor: 'var(--bg-secondary)',
           padding: '24px'
@@ -763,16 +1146,16 @@ function App() {
               </div>
             </div>
           </div>
-        </div>
+        </div >
 
-      </div>
+      </div >
 
       <style>{`
         .image-container:hover .image-overlay {
           opacity: 1 !important;
         }
       `}</style>
-    </div>
+    </div >
   )
 }
 
